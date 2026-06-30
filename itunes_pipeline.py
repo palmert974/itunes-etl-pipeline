@@ -1,214 +1,198 @@
 """
-iTunes API ETL Mini-Project
-Complete ETL Pipeline: iTunes Search API → Pandas → SQLite Database
+iTunes Music ETL Pipeline
+Extracts music data from iTunes Search API across 5 genres,
+transforms and normalizes with pandas, loads into SQLite for BI queries.
 """
 
+import sqlite3
 from typing import List, Dict, Any
-from pandas import DataFrame
 
 import pandas as pd
 import requests
+from pandas import DataFrame
 from requests.exceptions import HTTPError
 
-from utilities import camel_to_snake  # Teacher's module pattern
-import sqlite3
+from utilities import camel_to_snake
 
-from dotenv import load_dotenv
-from os import environ
-
-# Terminal colors for better output
-class Colors:
-    GREEN = '\033[92m'
-    RED = '\033[91m'
-    YELLOW = '\033[93m'
-    BLUE = '\033[94m'
-    PURPLE = '\033[95m'
-    CYAN = '\033[96m'
-    WHITE = '\033[97m'
-    BOLD = '\033[1m'
-    END = '\033[0m'
-
-def print_success(message):
-    print(f"{Colors.GREEN}✅ {message}{Colors.END}")
-
-def print_error(message):
-    print(f"{Colors.RED}❌ {message}{Colors.END}")
-
-def print_info(message):
-    print(f"{Colors.BLUE}ℹ️  {message}{Colors.END}")
-
-def print_warning(message):
-    print(f"{Colors.YELLOW}⚠️  {message}{Colors.END}")
-
-def print_header(message):
-    print(f"{Colors.BOLD}{Colors.PURPLE}🎵 {message}{Colors.END}")
-
-load_dotenv()
-print(environ.get("ITUNES_API_KEY", "No API key needed"))
-
+# ---------------------------------------------------------------------------
 # Constants
+# ---------------------------------------------------------------------------
+
 ITUNES_ENDPOINT = "https://itunes.apple.com/search"
 DB_PATH = "itunes_data.db"
 TABLE_NAME = "music_tracks"
 
+GENRE_SEARCHES = [
+    ("reggae",    "reggae"),
+    ("hip hop",   "hip-hop"),
+    ("dancehall", "dancehall"),
+    ("afrobeats", "afrobeats"),
+    ("soca",      "soca"),
+]
 
-def extract(source) -> List[Dict[str, Any]] | None:
-    """Fetches data from the API and returns the raw data (JSON/list)."""
-    # REQUIREMENT: Required function signature
+KEY_COLUMNS = [
+    "trackId", "artistName", "trackName", "albumName",
+    "primaryGenreName", "releaseDate", "trackPrice",
+    "currency", "trackTimeMillis", "country", "artworkUrl100",
+]
+
+# ---------------------------------------------------------------------------
+# Terminal output helpers
+# ---------------------------------------------------------------------------
+
+
+class Colors:
+    GREEN  = "\033[92m"
+    RED    = "\033[91m"
+    YELLOW = "\033[93m"
+    BLUE   = "\033[94m"
+    PURPLE = "\033[95m"
+    BOLD   = "\033[1m"
+    END    = "\033[0m"
+
+
+def print_success(message: str) -> None:
+    print(f"{Colors.GREEN}✅ {message}{Colors.END}")
+
+
+def print_error(message: str) -> None:
+    print(f"{Colors.RED}❌ {message}{Colors.END}")
+
+
+def print_info(message: str) -> None:
+    print(f"{Colors.BLUE}ℹ️  {message}{Colors.END}")
+
+
+def print_header(message: str) -> None:
+    print(f"{Colors.BOLD}{Colors.PURPLE}🎵 {message}{Colors.END}")
+
+
+# ---------------------------------------------------------------------------
+# ETL functions
+# ---------------------------------------------------------------------------
+
+
+def extract(source: str) -> List[Dict[str, Any]] | None:
+    """Fetch raw track data from iTunes Search API across all target genres."""
+    all_tracks = []
+
     try:
-        # Extract all genre data as specified in main()
-        all_tracks = []
-        genre_searches = [
-            ("reggae", "reggae"),
-            ("hip hop", "hip-hop"),
-            ("dancehall", "dancehall"),
-            ("afrobeats", "afrobeats"),
-            ("soca", "soca")
-        ]
-
-        for search_term, genre_name in genre_searches:
-            print(f"Extracting {genre_name} music: {search_term}")
-
+        for search_term, genre_label in GENRE_SEARCHES:
             params = {
-                "term": search_term,
-                "media": "music",
+                "term":   search_term,
+                "media":  "music",
                 "entity": "song",
-                "limit": 15
+                "limit":  15,
             }
 
             response = requests.get(source, params=params)
             response.raise_for_status()
 
-            api_data = response.json()
-            results = api_data.get("results", [])
-            print(f"Found {len(results)} tracks for '{search_term}'")
-
+            results = response.json().get("results", [])
+            print_info(f"Extracted {len(results)} tracks for '{genre_label}'")
             all_tracks.extend(results)
 
         return all_tracks
 
     except HTTPError as e:
-        print(f"Error: {e.response.status_code}")
+        print_error(f"HTTP {e.response.status_code} — extraction failed")
         return None
     except Exception as e:
-        print(f"Error: {e}")
+        print_error(f"Unexpected error during extraction: {e}")
         return None
 
 
-def transform(raw_data) -> DataFrame:
-    """Performs all necessary cleaning and processing on the data."""
-    # REQUIREMENT: Required function signature
-
+def transform(raw_data: List[Dict[str, Any]]) -> DataFrame:
+    """Clean, normalize, and enrich raw iTunes API data."""
     if not raw_data:
         return pd.DataFrame()
 
-    print(f"=== TRANSFORM: Processing {len(raw_data)} tracks ===")
+    print_info(f"Processing {len(raw_data)} raw tracks")
 
-    # REQUIREMENT: Flattening nested data
     df = pd.json_normalize(raw_data)
 
-    # Select key columns for music analysis
-    key_columns = [
-        'trackId', 'artistName', 'trackName', 'albumName',
-        'primaryGenreName', 'releaseDate', 'trackPrice',
-        'currency', 'trackTimeMillis', 'country', 'artworkUrl100'
-    ]
-
-    # Keep only columns that exist
-    available_columns = [col for col in key_columns if col in df.columns]
+    # Keep only relevant columns that exist in the response
+    available_columns = [col for col in KEY_COLUMNS if col in df.columns]
     df = df[available_columns]
 
-    # REQUIREMENT 1: Structural Cleaning
-    print("Step 1: Converting to snake_case and stripping whitespace")
-    df.columns = [camel_to_snake(col) for col in df.columns]  # snake_case headers
+    # Normalize column names to snake_case
+    df.columns = [camel_to_snake(col) for col in df.columns]
 
-    # Strip whitespace from string columns
-    string_columns = df.select_dtypes(include=['object']).columns
-    for col in string_columns:
+    # Strip whitespace from all string fields
+    string_cols = df.select_dtypes(include=["object"]).columns
+    for col in string_cols:
         df[col] = df[col].astype(str).str.strip()
 
-    # REQUIREMENT 2: Data Quality Handling
-    print("Step 2: Handling missing data")
+    # Drop rows missing essential identity fields
     initial_count = len(df)
+    df = df.dropna(subset=["artist_name", "track_name"])
+    dropped = initial_count - len(df)
+    if dropped:
+        print_info(f"Dropped {dropped} rows with missing artist/track name")
 
-    # Remove rows where critical fields are missing
-    df = df.dropna(subset=['artist_name', 'track_name'])  # dropna() requirement
+    # Normalize track price; fill nulls with median
+    if "track_price" in df.columns:
+        df["track_price"] = pd.to_numeric(df["track_price"], errors="coerce")
+        median_price = df["track_price"].median()
+        df["track_price"] = df["track_price"].fillna(median_price)
+        df["is_premium"] = df["track_price"] > 1.50
 
-    # Fill missing prices with median price
-    if 'track_price' in df.columns:
-        df['track_price'] = pd.to_numeric(df['track_price'], errors='coerce')
-        median_price = df['track_price'].median()
-        df['track_price'] = df['track_price'].fillna(median_price)  # fillna() requirement
+    # Parse release date to datetime
+    if "release_date" in df.columns:
+        df["release_date"] = pd.to_datetime(df["release_date"], errors="coerce")
 
-    print(f"Removed {initial_count - len(df)} rows with missing critical data")
+    # Add human-readable track duration in minutes
+    if "track_time_millis" in df.columns:
+        df["track_time_minutes"] = (df["track_time_millis"] / 60_000).round(2)
 
-    # REQUIREMENT 3: Data Filtering (Business Question)
-    print("Step 3: Filtering for premium tracks (price > $1.50)")
-    if 'track_price' in df.columns:
-        premium_tracks = df[df['track_price'] > 1.50]  # Boolean filter requirement
-        print(f"Found {len(premium_tracks)} premium tracks out of {len(df)} total")
-        # Keep all data but add premium flag
-        df['is_premium'] = df['track_price'] > 1.50
-
-    # Additional data processing
-    if 'release_date' in df.columns:
-        df['release_date'] = pd.to_datetime(df['release_date'], errors='coerce')
-
-    if 'track_time_millis' in df.columns:
-        df['track_time_minutes'] = df['track_time_millis'] / 60000
-
-    print(f"Final transformed dataset: {len(df)} tracks")
+    print_info(f"Transform complete — {len(df)} clean tracks ready to load")
     return df
 
 
-def load(clean_df, db_file, table_name) -> None:
-    """Connects to the database and loads the data."""
-    # REQUIREMENT: Required function signature
-
-    print(f"=== LOAD: Saving to database ===")
-
+def load(clean_df: DataFrame, db_file: str, table_name: str) -> None:
+    """Load the cleaned DataFrame into a SQLite database."""
     with sqlite3.connect(db_file) as conn:
-        clean_df.to_sql(table_name, conn, if_exists="replace", index=False)  # SQLite requirement
+        clean_df.to_sql(table_name, conn, if_exists="replace", index=False)
 
-    print(f"Loaded {len(clean_df)} tracks into {db_file}:{table_name}")
+    print_info(f"Loaded {len(clean_df)} rows → {db_file} ({table_name})")
 
 
-def main():
-    """Coordinates the ETL pipeline by calling extract -> transform -> load."""
+# ---------------------------------------------------------------------------
+# Pipeline entry point
+# ---------------------------------------------------------------------------
 
+
+def main() -> None:
+    """Run the full ETL pipeline: extract → transform → load."""
     print_header("iTunes Music ETL Pipeline")
 
-    # Extract
-    print_header("\nEXTRACT PHASE")
+    print_header("\nEXTRACT")
     raw_data = extract(ITUNES_ENDPOINT)
 
     if not raw_data:
-        print_error("No data extracted. Aborting...")
+        print_error("Extraction returned no data. Aborting.")
         return
 
-    print_success(f"Successfully extracted {len(raw_data)} tracks")
+    print_success(f"Extracted {len(raw_data)} tracks across {len(GENRE_SEARCHES)} genres")
 
-    # Transform
-    print_header("\nTRANSFORM PHASE")
+    print_header("\nTRANSFORM")
     clean_df = transform(raw_data)
 
     if clean_df.empty:
-        print_error("No data to load. Aborting...")
+        print_error("Transform produced an empty DataFrame. Aborting.")
         return
 
-    print_success(f"Successfully transformed {len(clean_df)} tracks")
+    print_success(f"Transformed {len(clean_df)} clean tracks")
 
-    # Load
-    print_header("\nLOAD PHASE")
+    print_header("\nLOAD")
     load(clean_df, DB_PATH, TABLE_NAME)
+    print_success("Pipeline completed successfully!")
 
-    print_success(f"Pipeline completed successfully!")
-    print_info(f"Database: {DB_PATH}")
-    print_info(f"Sample data:")
-    if len(clean_df) > 0:
-        sample_cols = ['artist_name', 'track_name', 'primary_genre_name', 'is_premium']
-        available_cols = [col for col in sample_cols if col in clean_df.columns]
-        print(clean_df[available_cols].head())
+    # Preview
+    preview_cols = ["artist_name", "track_name", "primary_genre_name", "is_premium"]
+    available = [c for c in preview_cols if c in clean_df.columns]
+    print_info("Sample output:")
+    print(clean_df[available].head(10).to_string(index=False))
 
 
 if __name__ == "__main__":
